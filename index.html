@@ -293,7 +293,36 @@ const MIN_KG = 1, MAX_KG = 20;
 // Empty = use the stock written in this file.
 const STOCK_CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vTJ3DYjOxQ37YNVLnH09rXuS66QXaOYTNYMD0AfNpFmcl4g0Nn4jrxqADiWCLfjNSEqjQHhciEZBa88/pub?gid=1715751546&single=true&output=csv";
 const TABS = ["All", "PLA Basic", "PLA+", "TPU", "PLA Wood", "PETG"];
+// Visit counting (PostHog). Empty key = no counting at all. No customer name, phone or address is ever sent.
+const POSTHOG_KEY = "phc_pqHa42TQCSw228e7BWK53SZGjsDhMjSMWQ972GjWCyVH";
+const POSTHOG_HOST = "https://us.i.posthog.com";
 // ====================
+
+/* ---------- visit counting ---------- */
+if (POSTHOG_KEY && !/^__/.test(POSTHOG_KEY)) {
+  !function(t,e){var o,n,p,r;e.__SV||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}(p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host.replace(".i.posthog.com","-assets.i.posthog.com")+"/static/array.js",(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r);var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],u.toString=function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e},u.people.toString=function(){return u.toString(1)+".people (stub)"},o="capture register register_once unregister opt_out_capturing has_opted_out_capturing opt_in_capturing reset set_config".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);
+  try {
+    posthog.init(POSTHOG_KEY, {
+      api_host: POSTHOG_HOST, person_profiles: "identified_only",
+      autocapture: false, capture_pageview: true, capture_pageleave: true,
+      disable_session_recording: true, disable_surveys: true, mask_all_text: true, mask_all_element_attributes: true
+    });
+    posthog.register({ site: "filonix_order" });
+  } catch (e) {}
+}
+function track(name, props) { try { if (window.posthog && window.posthog.capture) window.posthog.capture(name, props || {}); } catch (e) {} }
+const pInfo = p => ({ code: p.code, colour: p.colour, type: p.type, price: p.price });
+const cartInfo = () => { const t = totals(); return { total_kg: t.kg, total_amt: t.amt, items: Object.keys(cart).filter(c => byCode[c]).map(c => ({ code: c, qty: cart[c] })) }; };
+// A colour counts as "seen" when its card is at least half on screen for 1 second (once per visit).
+const seen = new Set(), seenTimers = {};
+const seenObs = "IntersectionObserver" in window ? new IntersectionObserver(es => {
+  for (const en of es) {
+    const code = en.target.dataset.code; if (!code || seen.has(code)) continue;
+    if (en.isIntersecting) { if (!seenTimers[code]) seenTimers[code] = setTimeout(() => { seen.add(code); const p = byCode[code]; if (p) track("colour_seen", pInfo(p)); }, 1000); }
+    else { clearTimeout(seenTimers[code]); delete seenTimers[code]; }
+  }
+}, { threshold: 0.5 }) : null;
+function watchCards() { if (!seenObs) return; seenObs.disconnect(); for (const k in seenTimers) { clearTimeout(seenTimers[k]); delete seenTimers[k]; } document.querySelectorAll("#grid .card[data-code]").forEach(el => { if (!seen.has(el.dataset.code)) seenObs.observe(el); }); }
 
 const VIEW_KEY = "filonix_view_v1", CART_KEY = "filonix_cart_v1", CUST_KEY = "filonix_customer_v1", LAST_KEY = "filonix_last_order_v1";
 const STATES = ["Andhra Pradesh","Arunachal Pradesh","Assam","Bihar","Chhattisgarh","Goa","Gujarat","Haryana","Himachal Pradesh","Jharkhand","Karnataka","Kerala","Madhya Pradesh","Maharashtra","Manipur","Meghalaya","Mizoram","Nagaland","Odisha","Punjab","Rajasthan","Sikkim","Tamil Nadu","Telangana","Tripura","Uttar Pradesh","Uttarakhand","West Bengal","Andaman and Nicobar Islands","Chandigarh","Dadra and Nagar Haveli and Daman and Diu","Delhi","Jammu and Kashmir","Ladakh","Lakshadweep","Puducherry"];
@@ -337,9 +366,11 @@ function totals() {
 // Most a customer can add of one colour: what we have in stock, and never more than MAX_KG.
 function lim(p) { return !p || p.outOfStock ? 0 : Math.max(0, Math.min(MAX_KG, p.stock == null || p.stock === "" ? MAX_KG : Math.floor(Number(p.stock)) || 0)); }
 function limText(p) { const m = lim(p); return m < MAX_KG ? `Only ${m} kg in stock` : `Max ${MAX_KG} kg per colour`; }
-function setQty(code, q) {
+function setQty(code, q, where) {
   const p = byCode[code]; if (!p || p.outOfStock) return;
   q = Math.max(0, Math.min(lim(p), q | 0));
+  const before = cart[code] || 0;
+  if (where && q !== before) track(q > before ? "add_to_cart" : "remove_from_cart", { ...pInfo(p), qty_before: before, qty_after: q, where });
   if (q === 0) delete cart[code]; else cart[code] = q;
   saveCart(); refresh();
 }
@@ -368,6 +399,7 @@ function renderGrid() {
              ${q && q >= lim(p) ? `<span class="max">${limText(p)}</span>` : ""}`}
       </div></article>`;
   }).join("") : `<p class="empty">No colours in this type right now.</p>`;
+  watchCards();
 }
 function renderBar() {
   const t = totals();
@@ -489,7 +521,9 @@ function renderDone(o) {
 }
 
 /* ---------- views ---------- */
+let curView = "";
 function show(view) {
+  if (view !== curView) { if (view === "checkout") track("checkout_open", cartInfo()); curView = view; }
   for (const v of ["shop", "checkout", "done"]) $("#" + v).hidden = v !== view;
   document.body.classList.toggle("no-bar", view !== "shop");
   if (view === "checkout") renderLines();
@@ -511,17 +545,18 @@ function refresh() { renderGrid(); renderBar(); if (!$("#checkout").hidden) rend
 
 /* ---------- events ---------- */
 document.addEventListener("click", e => {
-  const t = e.target.closest("button,a"); if (!t) return;
-  if (t.dataset.tab) { tab = t.dataset.tab; renderTabs(); renderGrid(); return; }
+  const t = e.target.closest("button,a");
+  if (!t) { const c = e.target.closest("#grid .card[data-code]"); if (c && byCode[c.dataset.code]) track("colour_tap", pInfo(byCode[c.dataset.code])); return; }
+  if (t.dataset.tab) { if (t.dataset.tab !== tab) track("tab_change", { tab: t.dataset.tab }); tab = t.dataset.tab; renderTabs(); renderGrid(); return; }
   if (t.dataset.go) { e.preventDefault(); go(t.dataset.go); return; }
   const row = t.closest("[data-code]");
   if (row && t.dataset.d) {
     const code = row.dataset.code, q = cart[code] || 0, d = +t.dataset.d;
     const inCheckout = !!t.closest(".line");
-    setQty(code, inCheckout ? Math.max(MIN_KG, q + d) : q + d);
+    setQty(code, inCheckout ? Math.max(MIN_KG, q + d) : q + d, inCheckout ? "checkout" : "shop");
     return;
   }
-  if (row && t.dataset.rm) { setQty(row.dataset.code, 0); return; }
+  if (row && t.dataset.rm) { setQty(row.dataset.code, 0, "checkout"); return; }
   if (t.classList.contains("brand")) { e.preventDefault(); go("shop"); }
 });
 $("#form").addEventListener("input", e => {
@@ -557,6 +592,7 @@ $("#form").addEventListener("submit", e => {
       return;
     }
     o.saved = !!r.ok;
+    track("order_placed", { order_no: o.orderNo, total_kg: o.totalKg, total_amt: o.totalAmt, items: o.items.map(i => ({ code: i.code, qty: i.qty })) });
     store.set(LAST_KEY, o);
     cart = {}; saveCart(); renderBar(); renderGrid();
     $("#note").value = "";
@@ -565,11 +601,13 @@ $("#form").addEventListener("submit", e => {
 });
 $("#copyBtn").addEventListener("click", () => {
   const o = store.get(LAST_KEY, null); if (!o) return;
+  track("order_copied", { order_no: o.orderNo });
   const txt = orderText(o), done = () => { $("#copied").textContent = "Order details copied."; };
   const fallback = () => { const ta = document.createElement("textarea"); ta.value = txt; ta.style.position = "fixed"; ta.style.opacity = "0"; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); done(); } catch (e) { $("#copied").textContent = "Copy failed – please use the WhatsApp button."; } ta.remove(); };
   try { navigator.clipboard.writeText(txt).then(done, fallback); } catch (e) { fallback(); }
 });
 $("#newOrder").addEventListener("click", () => go("shop"));
+$("#waBtn").addEventListener("click", () => { const o = store.get(LAST_KEY, null); if (o) track("order_whatsapp_sent", { order_no: o.orderNo, total_kg: o.totalKg, total_amt: o.totalAmt, items: o.items.map(i => ({ code: i.code, qty: i.qty })) }); });
 window.addEventListener("hashchange", route);
 window.addEventListener("popstate", route);
 
